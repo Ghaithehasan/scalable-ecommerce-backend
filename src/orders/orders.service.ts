@@ -5,6 +5,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { randomBytes } from 'node:crypto';
 import { DataSource, type FindOptionsWhere, Repository } from 'typeorm';
@@ -23,6 +24,12 @@ import {
 } from '../inventory/inventory-operations.service';
 import { ProductsService } from '../products/products.service';
 import type { UserResponseDto } from '../users/dto/user-response.dto';
+import {
+  ORDER_CREATED_EVENT,
+  ORDER_STATUS_CHANGED_EVENT,
+  type OrderCreatedEvent,
+  type OrderStatusChangedEvent,
+} from './events/order-events';
 import {
   CreateOrderDto,
   MAX_LINE_QUANTITY,
@@ -48,6 +55,7 @@ export class OrdersService {
     private readonly productsService: ProductsService,
     private readonly inventory: InventoryClient,
     private readonly operations: InventoryOperationsService,
+    private readonly events: EventEmitter2,
   ) {}
 
   async create(
@@ -121,7 +129,40 @@ export class OrdersService {
       throw grpcCode(error) !== undefined ? inventoryHttpError(error) : error;
     }
     // A failed response read after COMMIT must never compensate a valid order.
-    return this.loadOrFail(orderId);
+    const order = await this.loadOrFail(orderId);
+
+    // The order is committed, so announcing it cannot roll anything back.
+    // Listeners queue the confirmation e-mail and push the dashboard update;
+    // this module knows about neither.
+    this.events.emit(
+      ORDER_CREATED_EVENT,
+      this.toOrderCreatedEvent(order, currentUser),
+    );
+
+    return order;
+  }
+
+  /** Builds the payload both the e-mail job and the dashboard consume. */
+  private toOrderCreatedEvent(
+    order: OrderEntity,
+    customer: UserResponseDto,
+  ): OrderCreatedEvent {
+    return {
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      userId: order.userId,
+      customerEmail: customer.email,
+      customerName: customer.name,
+      totalAmount: Number(order.totalAmount),
+      currency: 'USD',
+      items: (order.items ?? []).map((item) => ({
+        productId: item.productId,
+        productName: item.product?.name ?? `Product ${item.productId}`,
+        quantity: item.quantity,
+        unitPrice: Number(item.unitPrice),
+      })),
+      placedAt: order.createdAt.toISOString(),
+    };
   }
 
   private validateItems(dto: CreateOrderDto): void {
@@ -273,7 +314,21 @@ export class OrdersService {
     });
     if (dto.status === OrderStatus.CANCELLED && order.inventoryReservationId)
       await this.attemptRelease(order.inventoryReservationId);
-    return this.loadOrFail(id);
+
+    const updated = await this.loadOrFail(id);
+
+    // Pushed to the owner's tracking page and to the dashboard.
+    const statusEvent: OrderStatusChangedEvent = {
+      orderId: updated.id,
+      orderNumber: updated.orderNumber,
+      userId: updated.userId,
+      previousStatus: order.status,
+      status: updated.status,
+      changedAt: new Date().toISOString(),
+    };
+    this.events.emit(ORDER_STATUS_CHANGED_EVENT, statusEvent);
+
+    return updated;
   }
   async remove(id: number): Promise<void> {
     const reservationId = await this.dataSource.transaction(async (manager) => {

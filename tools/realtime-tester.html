@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Real-time tester</title>
+    <script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script>
+    <style>
+      :root {
+        --ink: #1f2937;
+        --muted: #6b7280;
+        --line: #e5e7eb;
+        --gold: #c8913f;
+        --dark: #16202e;
+        --ok: #15803d;
+        --bad: #b91c1c;
+        --bg: #f6f6f4;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0; padding: 20px; background: var(--bg); color: var(--ink);
+        font-family: "Segoe UI", system-ui, sans-serif;
+      }
+      h1 { font-size: 20px; margin: 0 0 4px; }
+      .sub { color: var(--muted); font-size: 14px; margin: 0 0 18px; }
+      .panel {
+        background: #fff; border: 1px solid var(--line); border-radius: 12px;
+        padding: 18px; max-width: 900px; margin: 0 auto;
+      }
+      .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; }
+      label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+      input, select {
+        padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px;
+        font-size: 14px; font-family: inherit; min-width: 190px; background: #fff;
+      }
+      button {
+        padding: 9px 16px; border: 0; border-radius: 8px; background: var(--dark);
+        color: #fff; font-size: 14px; font-family: inherit; cursor: pointer;
+      }
+      button.gold { background: var(--gold); }
+      button:disabled { opacity: .45; cursor: not-allowed; }
+      .status {
+        margin: 16px 0; padding: 10px 14px; border-radius: 8px;
+        background: #f3f4f6; font-size: 14px;
+      }
+      .status.on { background: #dcfce7; color: var(--ok); }
+      .status.off { background: #fee2e2; color: var(--bad); }
+      .rooms { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+      #feed { margin-top: 16px; display: flex; flex-direction: column; gap: 8px; }
+      .ev {
+        border: 1px solid var(--line); border-right: 4px solid var(--gold);
+        border-radius: 8px; padding: 10px 12px; background: #fff;
+        animation: flash .8s ease-out;
+      }
+      .ev .name { font-weight: 600; font-size: 14px; }
+      .ev .time { color: var(--muted); font-size: 12px; float: left; }
+      .ev pre {
+        margin: 6px 0 0; font-size: 12px; direction: ltr; text-align: left;
+        white-space: pre-wrap; word-break: break-all; color: #374151;
+      }
+      @keyframes flash { from { background: #fef3c7; } to { background: #fff; } }
+      .hint { font-size: 13px; color: var(--muted); margin-top: 14px; line-height: 1.7; }
+      code { background: #f3f4f6; padding: 1px 5px; border-radius: 4px; direction: ltr; display: inline-block; }
+    </style>
+  </head>
+  <body>
+    <div class="panel">
+      <h1>اختبار التحديث اللحظي</h1>
+      <p class="sub">
+        افتح هذه الصفحة في نافذتين: واحدة بحساب الزبون وأخرى بحساب المسؤول.
+      </p>
+
+      <div class="row">
+        <div>
+          <label for="api">عنوان الـ API</label>
+          <input id="api" value="http://127.0.0.1:3000" />
+        </div>
+        <div>
+          <label for="who">الحساب</label>
+          <select id="who">
+            <option value="customer">الزبون — maya.customer@example.com</option>
+            <option value="admin">المسؤول — omar.manager@example.com</option>
+          </select>
+        </div>
+        <div>
+          <label for="pass">كلمة المرور</label>
+          <input id="pass" type="password" value="DemoCustomer123!" />
+        </div>
+        <button id="connect">اتصل</button>
+      </div>
+
+      <div id="status" class="status">غير متصل</div>
+
+      <div class="row">
+        <button id="order" class="gold" disabled>أنشئ طلباً (زبون)</button>
+        <button id="confirm" disabled>أكّد آخر طلب (مسؤول)</button>
+        <button id="ship" disabled>اشحن آخر طلب (مسؤول)</button>
+      </div>
+
+      <div id="feed"></div>
+
+      <p class="hint">
+        <strong>طريقة العرض:</strong> في نافذة المسؤول اضغط «اتصل» فقط.
+        وفي نافذة الزبون اضغط «اتصل» ثم «أنشئ طلباً» — سيظهر الطلب في نافذة
+        المسؤول <strong>فوراً وبلا تحديث</strong>. ثم اضغط «أكّد آخر طلب» عند
+        المسؤول، فتتغيّر الحالة عند الزبون فوراً.
+        <br />
+        كلمة مرور المسؤول: <code>DemoManager123!</code>
+      </p>
+    </div>
+
+    <script>
+      const $ = (id) => document.getElementById(id);
+      const ACCOUNTS = {
+        customer: { email: 'maya.customer@example.com', pass: 'DemoCustomer123!' },
+        admin: { email: 'omar.manager@example.com', pass: 'DemoManager123!' },
+      };
+
+      let token = null;
+      let socket = null;
+      let lastOrderId = null;
+
+      $('who').addEventListener('change', () => {
+        $('pass').value = ACCOUNTS[$('who').value].pass;
+      });
+
+      function log(name, payload, tone) {
+        const el = document.createElement('div');
+        el.className = 'ev';
+        el.style.borderRightColor =
+          tone === 'bad' ? 'var(--bad)' : tone === 'ok' ? 'var(--ok)' : 'var(--gold)';
+        el.innerHTML =
+          `<span class="time">${new Date().toLocaleTimeString()}</span>` +
+          `<div class="name">${name}</div>` +
+          (payload === undefined
+            ? ''
+            : `<pre>${JSON.stringify(payload, null, 2)}</pre>`);
+        $('feed').prepend(el);
+      }
+
+      function setStatus(text, cls) {
+        $('status').textContent = text;
+        $('status').className = 'status' + (cls ? ' ' + cls : '');
+      }
+
+      async function api(method, path, body) {
+        const res = await fetch($('api').value + path, {
+          method,
+          headers: {
+            ...(body ? { 'Content-Type': 'application/json' } : {}),
+            ...(token ? { Authorization: 'Bearer ' + token } : {}),
+          },
+          body: body ? JSON.stringify(body) : undefined,
+        });
+        const text = await res.text();
+        let parsed;
+        try { parsed = text ? JSON.parse(text) : null; } catch { parsed = text; }
+        return { status: res.status, body: parsed };
+      }
+
+      $('connect').addEventListener('click', async () => {
+        try {
+          const who = $('who').value;
+          const login = await api('POST', '/auth/login', {
+            email: ACCOUNTS[who].email,
+            password: $('pass').value,
+          });
+
+          if (login.status !== 200) {
+            setStatus('فشل تسجيل الدخول: ' + login.status, 'off');
+            log('login failed', login.body, 'bad');
+            return;
+          }
+
+          token = login.body.accessToken;
+          log('تسجيل الدخول نجح', { role: login.body.user.role, id: login.body.user.id }, 'ok');
+
+          if (socket) socket.close();
+
+          // ── هذا هو الاتصال الذي يحتاجه الفرونت بالضبط ──────────────────
+          socket = io($('api').value + '/realtime', {
+            auth: { token },
+            transports: ['websocket'],
+          });
+
+          socket.on('connected', (info) => {
+            setStatus(
+              `متصل — الدور ${info.role} — الغرف: ${info.rooms.join(', ')}`,
+              'on',
+            );
+            log('connected', info, 'ok');
+            $('order').disabled = false;
+            $('confirm').disabled = info.role !== 'RESPONSIBLE';
+            $('ship').disabled = info.role !== 'RESPONSIBLE';
+          });
+
+          socket.on('unauthorized', (e) => {
+            setStatus('مرفوض: ' + e.message, 'off');
+            log('unauthorized', e, 'bad');
+          });
+
+          socket.on('disconnect', (reason) => {
+            setStatus('انقطع الاتصال: ' + reason, 'off');
+          });
+
+          socket.on('order.created', (payload) => {
+            lastOrderId = payload.orderId;
+            log('📦 order.created', payload);
+          });
+
+          socket.on('order.status.changed', (payload) => {
+            lastOrderId = payload.orderId;
+            log('🔄 order.status.changed', payload);
+          });
+          // ───────────────────────────────────────────────────────────────
+        } catch (error) {
+          setStatus('خطأ: ' + error.message, 'off');
+        }
+      });
+
+      $('order').addEventListener('click', async () => {
+        const res = await api('POST', '/orders', {
+          items: [{ productId: 7, quantity: 1 }],
+        });
+        if (res.status === 201) {
+          lastOrderId = res.body.id;
+          log('أنشأتُ طلباً عبر HTTP', { id: res.body.id, orderNumber: res.body.orderNumber }, 'ok');
+        } else {
+          log('فشل إنشاء الطلب (HTTP ' + res.status + ')', res.body, 'bad');
+        }
+      });
+
+      async function changeStatus(status) {
+        if (!lastOrderId) {
+          log('لا يوجد طلب بعد — أنشئ واحداً من نافذة الزبون', undefined, 'bad');
+          return;
+        }
+        const res = await api('PATCH', `/orders/${lastOrderId}/status`, { status });
+        log(
+          res.status === 200
+            ? `غيّرتُ الحالة إلى ${status}`
+            : 'فشل تغيير الحالة (HTTP ' + res.status + ')',
+          res.status === 200 ? undefined : res.body,
+          res.status === 200 ? 'ok' : 'bad',
+        );
+      }
+
+      $('confirm').addEventListener('click', () => changeStatus('CONFIRMED'));
+      $('ship').addEventListener('click', () => changeStatus('SHIPPED'));
+    </script>
+  </body>
+</html>

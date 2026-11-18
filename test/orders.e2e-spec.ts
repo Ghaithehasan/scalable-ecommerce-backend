@@ -1,3 +1,4 @@
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import request from 'supertest';
 
@@ -195,6 +196,9 @@ describe('Orders HTTP API (mocked repositories)', () => {
       controllers: [OrdersController],
       providers: [
         OrdersService,
+        // A real emitter with no subscribers: the order flow announces its
+        // domain events exactly as in production, and nothing listens here.
+        { provide: EventEmitter2, useValue: new EventEmitter2() },
         { provide: getRepositoryToken(OrderEntity), useValue: orderRepository },
         { provide: getDataSourceToken(), useValue: dataSource },
         { provide: ProductsService, useValue: productsService },

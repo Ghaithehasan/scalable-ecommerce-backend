@@ -1,13 +1,53 @@
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
-import { ValidationPipe } from '@nestjs/common';
+import { Logger, ValidationPipe } from '@nestjs/common';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import helmet from 'helmet';
 import { AllExceptionsFilter } from './common/filters/http-exception.filter';
+import { RedisIoAdapter } from './realtime/redis-io.adapter';
+
+/**
+ * Origins the browser front end is served from.
+ *
+ * Set CORS_ORIGINS to a comma-separated list in every deployed environment.
+ * When it is unset the API reflects whatever origin asks, which is convenient
+ * while developing and too permissive to ship, so it is logged as a warning.
+ */
+function corsOptions(logger: Logger) {
+  const configured = (process.env.CORS_ORIGINS ?? '')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+
+  if (configured.length === 0) {
+    logger.warn(
+      'CORS_ORIGINS is not set: every origin is allowed. Set it before deploying.',
+    );
+    // No credentials here: the API authenticates with a Bearer token, not a
+    // cookie, and "reflect any origin" plus credentials is a bad combination.
+    return { origin: true, credentials: false };
+  }
+
+  logger.log(`CORS restricted to: ${configured.join(', ')}`);
+  return { origin: configured, credentials: true };
+}
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
-  app.use(helmet());
+  const logger = new Logger('Bootstrap');
+
+  app.use(
+    helmet({
+      // Helmet's default is same-origin, which stops a front end on another
+      // origin from reading any response. This API serves JSON to exactly
+      // that, so the policy has to allow it.
+      crossOriginResourcePolicy: { policy: 'cross-origin' },
+    }),
+  );
+
+  // Without this the browser blocks every call from the front end, and the
+  // WebSocket handshake fails too.
+  app.enableCors(corsOptions(logger));
 
   app.useGlobalPipes(
     new ValidationPipe({
@@ -19,6 +59,16 @@ async function bootstrap() {
 
   // Every failure leaves the application in the same JSON shape.
   app.useGlobalFilters(new AllExceptionsFilter());
+
+  // Socket.IO shares rooms across instances through Redis when asked to. With
+  // a single instance the default in-memory adapter is correct, so this stays
+  // opt-in rather than a hard dependency.
+  const redisUrl = process.env.REDIS_URL;
+  if (process.env.WS_REDIS_ADAPTER === 'true' && redisUrl) {
+    const adapter = new RedisIoAdapter(app, redisUrl);
+    await adapter.connect();
+    app.useWebSocketAdapter(adapter);
+  }
 
   const openApi = new DocumentBuilder()
     .setTitle('Scalable E-Commerce API')

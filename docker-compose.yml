@@ -43,5 +43,48 @@ services:
     ports:
       - '${API_PORT:-3000}:3000'
 
+  # --- Requirement 4: background jobs and e-mail -----------------------------
+
+  rabbitmq:
+    # The management image adds a web UI on 15672. It is the fastest way to
+    # show a queue holding messages while the worker is stopped.
+    image: rabbitmq:4-management-alpine
+    container_name: ecommerce-rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-guest}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-guest}
+    ports:
+      - '${RABBITMQ_PORT:-5672}:5672'
+      - '${RABBITMQ_UI_PORT:-15672}:15672'
+    volumes:
+      # Durable queues and persistent messages are only durable if the broker's
+      # own storage survives a restart.
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ['CMD', 'rabbitmq-diagnostics', '-q', 'ping']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  mailpit:
+    # A local SMTP server that captures mail instead of delivering it, with a
+    # web inbox on 8025. Used for local proof; set MAIL_* to Mailtrap (or any
+    # provider) to send for real.
+    image: axllent/mailpit:latest
+    container_name: ecommerce-mailpit
+    restart: unless-stopped
+    environment:
+      # Mailpit keeps mail in memory unless given a file, and the dead-letter
+      # demonstration restarts it. Persisting keeps earlier mail visible.
+      MP_DATABASE: /data/mailpit.db
+    volumes:
+      - mailpit-data:/data
+    ports:
+      - '${MAILPIT_SMTP_PORT:-1025}:1025'
+      - '${MAILPIT_UI_PORT:-8025}:8025'
+
 volumes:
   postgres-data:
+  rabbitmq-data:
+  mailpit-data:
