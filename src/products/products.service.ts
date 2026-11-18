@@ -27,6 +27,7 @@ import { ProductEntity } from './entities/product.entity';
 import { ProductImageEntity } from './entities/product-image.entity';
 import { InventoryClient } from '../inventory/inventory.client';
 import { ProductCacheService } from './product-cache.service';
+import { ReplicaReadService } from '../common/database/replica-read.service';
 
 @Injectable()
 export class ProductsService {
@@ -38,6 +39,7 @@ export class ProductsService {
     private readonly dataSource: DataSource,
     private readonly inventory: InventoryClient,
     private readonly productCache: ProductCacheService,
+    private readonly replicaReads: ReplicaReadService,
   ) {}
 
   /**
@@ -67,15 +69,19 @@ export class ProductsService {
       delete where.isActive;
     }
 
-    const [products, total] = await this.productRepository.findAndCount({
-      where,
-      relations: { category: true, images: true },
-      // `createdAt` can repeat within the same transaction, so `id` is the
-      // tie-breaker that makes the page order deterministic.
-      order: { createdAt: 'DESC', id: 'DESC' },
-      skip: query.skip,
-      take: query.limit,
-    });
+    const [products, total] = await this.replicaReads.read(
+      this.productRepository,
+      (repository) =>
+        repository.findAndCount({
+          where,
+          relations: { category: true, images: true },
+          // `createdAt` can repeat within the same transaction, so `id` is the
+          // tie-breaker that makes the page order deterministic.
+          order: { createdAt: 'DESC', id: 'DESC' },
+          skip: query.skip,
+          take: query.limit,
+        }),
+    );
 
     const quantities = await this.inventory.getStocks(
       products.map((product) => String(product.id)),
@@ -123,10 +129,12 @@ export class ProductsService {
     currentUser: UserResponseDto,
   ): Promise<ProductEntity> {
     const cached = await this.productCache.get(id);
-    const product = cached ?? await this.productRepository.findOne({
-      where: { id },
-      relations: { category: true, images: true },
-    });
+    const product =
+      cached ??
+      (await this.productRepository.findOne({
+        where: { id },
+        relations: { category: true, images: true },
+      }));
 
     // A deactivated product is reported as missing rather than forbidden: its
     // existence is not something a customer is entitled to learn.

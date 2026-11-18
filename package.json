@@ -26,6 +26,7 @@
     "test:seed:performance": "node --test scripts/seed-performance.test.cjs",
     "perf:orders:smoke": "node performance/run.cjs smoke",
     "perf:orders:baseline": "node performance/run.cjs baseline",
+    "perf:orders:create": "node performance/run-create.cjs",
     "test:performance": "node --test performance/orders-contract.test.cjs",
     "seed:performance:large": "node scripts/seed-large-orders.cjs"
   },

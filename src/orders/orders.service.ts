@@ -13,6 +13,7 @@ import {
   resolveOwnerFilter,
 } from '../common/authorization/resource-ownership';
 import { isUniqueViolation } from '../common/database/postgres-errors';
+import { ReplicaReadService } from '../common/database/replica-read.service';
 import { PaginatedResponseDto } from '../common/dto/paginated-response.dto';
 import { InventoryClient, grpcCode } from '../inventory/inventory.client';
 import { inventoryHttpError } from '../inventory/inventory.errors';
@@ -48,6 +49,7 @@ export class OrdersService {
     private readonly productsService: ProductsService,
     private readonly inventory: InventoryClient,
     private readonly operations: InventoryOperationsService,
+    private readonly replicaReads: ReplicaReadService,
   ) {}
 
   async create(
@@ -223,14 +225,20 @@ export class OrdersService {
     const ownerId = resolveOwnerFilter(currentUser, query.userId, 'orders');
     if (ownerId !== undefined) where.userId = ownerId;
     if (query.status !== undefined) where.status = query.status;
-    const orders = await this.orderRepository.find({
-      where,
-      relations: { items: { product: true } },
-      order: { createdAt: 'DESC', id: 'DESC' },
-      skip: query.skip,
-      take: query.limit,
-    });
-    const total = await this.orderRepository.count({ where });
+    const [orders, total] = await this.replicaReads.read(
+      this.orderRepository,
+      async (repository) => {
+        const orders = await repository.find({
+          where,
+          relations: { items: { product: true } },
+          order: { createdAt: 'DESC', id: 'DESC' },
+          skip: query.skip,
+          take: query.limit,
+        });
+        const total = await repository.count({ where });
+        return [orders, total] as const;
+      },
+    );
     return PaginatedResponseDto.of(
       orders.map((order) => OrderResponseDto.fromEntity(order)),
       total,
@@ -306,7 +314,9 @@ export class OrdersService {
     }
   }
   private async loadOrFail(id: number): Promise<OrderEntity> {
-    const order = await this.orderRepository.findOne({
+    // The primary key selects at most one order. Avoid findOne's implicit
+    // pagination, which adds a separate DISTINCT-id query when loading items.
+    const [order] = await this.orderRepository.find({
       where: { id },
       relations: { items: { product: true } },
     });

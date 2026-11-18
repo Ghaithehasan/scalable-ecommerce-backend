@@ -17,6 +17,7 @@ import { QueryCategoriesDto } from './dto/query-categories.dto';
 import { UpdateCategoryDto } from './dto/update-category.dto';
 import { CategoryEntity } from './entities/category.entity';
 import { ProductCacheService } from './product-cache.service';
+import { ReplicaReadService } from '../common/database/replica-read.service';
 
 /** Builds a URL-safe slug from a category name. */
 export function slugify(name: string): string {
@@ -34,18 +35,24 @@ export class CategoriesService {
     @InjectRepository(CategoryEntity)
     private readonly categoryRepository: Repository<CategoryEntity>,
     private readonly productCache: ProductCacheService,
+    private readonly replicaReads: ReplicaReadService,
   ) {}
 
   async findAll(
     query: QueryCategoriesDto,
   ): Promise<PaginatedResponseDto<CategoryResponseDto>> {
-    const [categories, total] = await this.categoryRepository.findAndCount({
-      where: query.isActive === undefined ? {} : { isActive: query.isActive },
-      // `name` alone is not unique, so `id` breaks ties and keeps paging stable.
-      order: { name: 'ASC', id: 'ASC' },
-      skip: query.skip,
-      take: query.limit,
-    });
+    const [categories, total] = await this.replicaReads.read(
+      this.categoryRepository,
+      (repository) =>
+        repository.findAndCount({
+          where:
+            query.isActive === undefined ? {} : { isActive: query.isActive },
+          // `name` alone is not unique, so `id` breaks ties and keeps paging stable.
+          order: { name: 'ASC', id: 'ASC' },
+          skip: query.skip,
+          take: query.limit,
+        }),
+    );
 
     return PaginatedResponseDto.of(
       categories.map((category) => CategoryResponseDto.fromEntity(category)),

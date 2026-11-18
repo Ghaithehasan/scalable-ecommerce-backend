@@ -15,6 +15,7 @@ import { CategoryEntity } from '../src/products/entities/category.entity';
 import { ProductCacheService } from '../src/products/product-cache.service';
 import { UsersService } from '../src/users/users.service';
 import { CUSTOMER, RESPONSIBLE } from './test-harness';
+import { ReplicaReadService } from '../src/common/database/replica-read.service';
 
 interface ListOptions {
   where: { isActive?: boolean };
@@ -91,6 +92,15 @@ describe('GET /categories HTTP revalidation (real JWT/roles guards, mocked datab
       controllers: [CategoriesController],
       providers: [
         CategoriesService,
+        {
+          provide: ReplicaReadService,
+          useValue: {
+            read: (
+              repository: unknown,
+              work: (value: unknown) => Promise<unknown>,
+            ) => work(repository),
+          },
+        },
         { provide: getRepositoryToken(CategoryEntity), useValue: repository },
         {
           provide: ProductCacheService,

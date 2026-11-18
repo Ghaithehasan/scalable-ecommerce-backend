@@ -6,6 +6,7 @@ import { UsersModule } from './users/users.module';
 import { AuthModule } from './auth/auth.module';
 import { ProductsModule } from './products/products.module';
 import { OrdersModule } from './orders/orders.module';
+import { ReadReplicaModule } from './common/database/read-replica.module';
 
 @Module({
   imports: [
@@ -31,7 +32,11 @@ import { OrdersModule } from './orders/orders.module';
         // Never synchronize the schema automatically in production
         synchronize: false,
         connectTimeoutMS: 5000,
-        extra: { statement_timeout: 5000, lock_timeout: 3000 },
+        extra: {
+          statement_timeout: 5000,
+          lock_timeout: 3000,
+          application_name: 'main-api-primary',
+        },
 
         // Use TLS when connecting to Azure PostgreSQL
         ssl:
@@ -41,6 +46,7 @@ import { OrdersModule } from './orders/orders.module';
       }),
     }),
 
+    ReadReplicaModule,
     UsersModule,
     AuthModule,
     ProductsModule,

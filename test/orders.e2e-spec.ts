@@ -19,7 +19,7 @@ import {
 } from './test-harness';
 
 interface FindArgs {
-  where?: { userId?: number; status?: OrderStatus };
+  where?: { id?: number; userId?: number; status?: OrderStatus };
   skip?: number;
   take?: number;
   order?: Record<string, string>;
@@ -90,6 +90,7 @@ describe('Orders HTTP API (mocked repositories)', () => {
     const matchingOrders = (where: FindArgs['where'] = {}) =>
       orders.filter(
         (order) =>
+          (where.id === undefined || order.id === where.id) &&
           (where.userId === undefined || order.userId === where.userId) &&
           (where.status === undefined || order.status === where.status),
       );
@@ -387,7 +388,15 @@ describe('Orders HTTP API (mocked repositories)', () => {
     });
 
     it('lets a customer read their own order', async () => {
-      await request(harness.app.getHttpServer()).get('/orders/1').expect(200);
+      const response = await request(harness.app.getHttpServer())
+        .get('/orders/1')
+        .expect(200);
+      expect(response.body.id).toBe(1);
+      expect(response.body.items).toHaveLength(1);
+      expect(orderRepository.find).toHaveBeenCalledWith({
+        where: { id: 1 },
+        relations: { items: { product: true } },
+      });
     });
 
     it('lets a RESPONSIBLE user read any order', async () => {

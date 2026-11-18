@@ -13,6 +13,7 @@ import { AllExceptionsFilter } from '../src/common/filters/http-exception.filter
 import { UserResponseDto } from '../src/users/dto/user-response.dto';
 import { UserGender } from '../src/users/enums/gender.enum';
 import { UserRole } from '../src/users/enums/user-role.enum';
+import { ReplicaReadService } from '../src/common/database/replica-read.service';
 
 /**
  * Shared test setup.
@@ -91,6 +92,15 @@ export async function createHarness(options: {
   const moduleFixture = await Test.createTestingModule({
     controllers: options.controllers as never[],
     providers: [
+      {
+        provide: ReplicaReadService,
+        useValue: {
+          read: (
+            repository: unknown,
+            work: (value: unknown) => Promise<unknown>,
+          ) => work(repository),
+        },
+      },
       ...(options.providers as never[]),
       { provide: APP_GUARD, useValue: new StubAuthGuard(session) },
       { provide: APP_GUARD, useClass: RolesGuard },

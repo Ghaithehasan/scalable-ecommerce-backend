@@ -249,7 +249,7 @@ async function main(argv = process.argv.slice(2)) {
   if (failure) throw failure;
 }
 
-module.exports = { argumentsFor };
+module.exports = { argumentsFor, dockerExecutable, run, runK6, git };
 if (require.main === module)
   main().catch((error) => {
     console.error(error.message);
