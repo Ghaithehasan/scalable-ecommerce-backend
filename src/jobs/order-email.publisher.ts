@@ -7,6 +7,7 @@ import {
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 
+import { correlationId, observe } from '../common/observability/observability';
 import { RabbitMQService } from '../messaging/rabbitmq.service';
 import {
   ATTEMPT_HEADER,
@@ -14,6 +15,8 @@ import {
   ORDERS_EXCHANGE,
   type OrderCreatedMessage,
 } from '../messaging/topology';
+
+type OutboxPayload = OrderCreatedMessage & { correlationId?: string };
 
 @Injectable()
 export class OrderEmailPublisher implements OnApplicationBootstrap, OnModuleDestroy {
@@ -47,19 +50,22 @@ export class OrderEmailPublisher implements OnApplicationBootstrap, OnModuleDest
       const published = await this.dataSource.transaction(async (manager) => {
         // Hold only one outbox row across the bounded broker confirmation.
         // Other API replicas skip it and can work on other messages.
-        const [job] = await manager.query<{ order_id: number; payload: OrderCreatedMessage }[]>(
+        const [job] = await manager.query<{ order_id: number; payload: OutboxPayload }[]>(
           `SELECT order_id, payload FROM order_email_outbox
            WHERE available_at <= now() ORDER BY available_at, order_id
            LIMIT 1 FOR UPDATE SKIP LOCKED`,
         );
         if (!job) return false;
+        const { correlationId: storedId, ...payload } = job.payload;
+        const id = correlationId(storedId);
 
         try {
           await this.rabbit.publishPersistent(
             ORDERS_EXCHANGE,
             ORDER_CREATED_ROUTING_KEY,
-            job.payload,
+            payload,
             { [ATTEMPT_HEADER]: 0 },
+            id,
           );
         } catch (error) {
           await manager.query(
@@ -67,6 +73,10 @@ export class OrderEmailPublisher implements OnApplicationBootstrap, OnModuleDest
              WHERE order_id = $1`,
             [job.order_id],
           );
+          observe('outbox.publish.deferred', {
+            correlation_id: id,
+            order_id: job.order_id,
+          }, 'warn');
           this.logger.warn(`Order ${job.order_id} email remains in the outbox: ${String(error)}`);
           return false;
         }
@@ -74,6 +84,10 @@ export class OrderEmailPublisher implements OnApplicationBootstrap, OnModuleDest
         // The broker owns the persistent job now. A crash before this commit
         // can cause a repeat publish, so delivery is at least once.
         await manager.query('DELETE FROM order_email_outbox WHERE order_id = $1', [job.order_id]);
+        observe('outbox.email.published', {
+          correlation_id: id,
+          order_id: job.order_id,
+        });
         return true;
       });
       if (!published) return;

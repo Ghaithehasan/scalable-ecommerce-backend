@@ -6,6 +6,12 @@ import {
 } from '@nestjs/common';
 import type { Channel, ConsumeMessage } from 'amqplib';
 
+import {
+  correlationId,
+  observabilityEnabled,
+  observe,
+  withCorrelation,
+} from '../common/observability/observability';
 import { MailService } from '../mail/mail.service';
 import { renderOrderConfirmation } from '../mail/order-confirmation.template';
 import { RabbitMQService } from '../messaging/rabbitmq.service';
@@ -53,7 +59,9 @@ export class OrderEmailConsumer implements OnModuleInit, OnApplicationShutdown {
       ORDER_EMAIL_QUEUE,
       (message) => {
         if (message) {
-          void this.handle(message);
+          const id = correlationId(message.properties.correlationId);
+          if (id) void withCorrelation(id, () => this.handle(message));
+          else void this.handle(message);
         }
       },
       // Manual acknowledgement. The default (noAck: true) would have the
@@ -91,8 +99,10 @@ export class OrderEmailConsumer implements OnModuleInit, OnApplicationShutdown {
       // Unparseable content can never succeed, so retrying is pointless: it
       // goes straight to the dead letter queue.
       this.logger.error('Discarding a message that is not valid JSON');
+      observe('worker.email.invalid_json', {}, 'error');
       channel.sendToQueue(ORDER_EMAIL_DLQ, message.content, {
         persistent: true,
+        correlationId: message.properties.correlationId,
         headers: { ...message.properties.headers, 'x-error': 'invalid-json' },
       });
       channel.ack(message);
@@ -112,10 +122,14 @@ export class OrderEmailConsumer implements OnModuleInit, OnApplicationShutdown {
       // Only now is it safe to forget the job.
       channel.ack(message);
 
-      this.logger.log(
-        `Sent confirmation for order ${job.orderNumber} to ${job.customerEmail} ` +
-          `(attempt ${attempt + 1}, messageId ${messageId})`,
-      );
+      if (observabilityEnabled) {
+        observe('worker.email.sent', { order_id: job.orderId, attempt: attempt + 1 });
+      } else {
+        this.logger.log(
+          `Sent confirmation for order ${job.orderNumber} to ${job.customerEmail} ` +
+            `(attempt ${attempt + 1}, messageId ${messageId})`,
+        );
+      }
     } catch (error) {
       await this.scheduleRetryOrPark(channel, message, job, attempt, error);
     }
@@ -136,10 +150,13 @@ export class OrderEmailConsumer implements OnModuleInit, OnApplicationShutdown {
     attempt: number,
     error: unknown,
   ): Promise<void> {
-    const reason = error instanceof Error ? error.message : String(error);
+    const reason = observabilityEnabled
+      ? 'mail-delivery-failed'
+      : error instanceof Error ? error.message : String(error);
     const nextAttempt = attempt + 1;
 
     if (nextAttempt >= MAX_ATTEMPTS) {
+      observe('worker.email.dead_lettered', { order_id: job.orderId, attempt: nextAttempt }, 'error');
       this.logger.error(
         `Order ${job.orderNumber}: giving up after ${nextAttempt} attempts; ` +
           `moving to ${ORDER_EMAIL_DLQ}. Last error: ${reason}`,
@@ -147,6 +164,7 @@ export class OrderEmailConsumer implements OnModuleInit, OnApplicationShutdown {
 
       channel.sendToQueue(ORDER_EMAIL_DLQ, message.content, {
         persistent: true,
+        correlationId: message.properties.correlationId,
         headers: {
           ...message.properties.headers,
           [ATTEMPT_HEADER]: nextAttempt,
@@ -158,6 +176,7 @@ export class OrderEmailConsumer implements OnModuleInit, OnApplicationShutdown {
       return;
     }
 
+    observe('worker.email.retry_scheduled', { order_id: job.orderId, attempt: nextAttempt }, 'warn');
     this.logger.warn(
       `Order ${job.orderNumber}: attempt ${nextAttempt} failed (${reason}); ` +
         `retrying shortly`,
@@ -165,6 +184,7 @@ export class OrderEmailConsumer implements OnModuleInit, OnApplicationShutdown {
 
     channel.sendToQueue(ORDER_EMAIL_RETRY_QUEUE, message.content, {
       persistent: true,
+      correlationId: message.properties.correlationId,
       headers: {
         ...message.properties.headers,
         [ATTEMPT_HEADER]: nextAttempt,

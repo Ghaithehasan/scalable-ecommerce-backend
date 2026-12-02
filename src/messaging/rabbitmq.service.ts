@@ -138,6 +138,7 @@ export class RabbitMQService implements OnApplicationShutdown {
     routingKey: string,
     payload: unknown,
     headers: Record<string, unknown> = {},
+    correlationId?: string,
   ): Promise<void> {
     const channel = await this.getPublishChannel();
     const body = Buffer.from(JSON.stringify(payload));
@@ -162,6 +163,7 @@ export class RabbitMQService implements OnApplicationShutdown {
           persistent: true,
           mandatory: true,
           messageId,
+          correlationId,
           contentType: 'application/json',
           timestamp: Date.now(),
           headers,

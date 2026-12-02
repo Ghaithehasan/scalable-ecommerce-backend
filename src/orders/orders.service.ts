@@ -16,6 +16,7 @@ import {
 import { isUniqueViolation } from '../common/database/postgres-errors';
 import { ReplicaReadService } from '../common/database/replica-read.service';
 import { PaginatedResponseDto } from '../common/dto/paginated-response.dto';
+import { currentCorrelation, observe } from '../common/observability/observability';
 import { InventoryClient, grpcCode } from '../inventory/inventory.client';
 import { inventoryHttpError } from '../inventory/inventory.errors';
 import {
@@ -134,6 +135,7 @@ export class OrdersService {
     const order = await this.loadOrFail(orderCreated.orderId);
 
     // Socket.IO broadcasts only after the order and its email job commit.
+    observe('order.created', { order_id: orderCreated.orderId });
     this.events.emit(ORDER_CREATED_EVENT, orderCreated);
 
     return order;
@@ -249,7 +251,7 @@ export class OrdersService {
           const event = this.toOrderCreatedEvent(saved, customer, products);
           await manager.query(
             'INSERT INTO order_email_outbox (order_id, payload) VALUES ($1, $2::jsonb)',
-            [saved.id, JSON.stringify(event)],
+            [saved.id, JSON.stringify({ ...event, correlationId: currentCorrelation() })],
           );
           return event;
         });

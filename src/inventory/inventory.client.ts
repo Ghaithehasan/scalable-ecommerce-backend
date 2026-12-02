@@ -8,6 +8,11 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { resolve } from 'node:path';
+import {
+  correlationHeader,
+  currentCorrelation,
+  observe,
+} from '../common/observability/observability';
 import type {
   GetStocksResponse,
   ReleaseStockResponse,
@@ -17,6 +22,7 @@ import type {
 
 type Unary = (
   request: object,
+  metadata: grpc.Metadata,
   options: grpc.CallOptions,
   callback: (error: grpc.ServiceError | null, response: any) => void,
 ) => grpc.ClientUnaryCall;
@@ -107,12 +113,24 @@ export class InventoryClient implements OnModuleInit, OnModuleDestroy {
     if (!Number.isSafeInteger(timeout) || timeout <= 0)
       throw new Error(`${setting} must be a positive integer`);
     if (!this.client) throw new Error('Inventory client is not initialized');
+    const id = currentCorrelation();
+    const metadata = new grpc.Metadata();
+    if (id) metadata.set(correlationHeader, id);
     return new Promise((resolve, reject) => {
       // No automatic retry: a deadline does not prove the server rolled back.
       this.client![method](
         request,
+        metadata,
         { deadline: Date.now() + timeout },
-        (error, response: T) => (error ? reject(error) : resolve(response)),
+        (error, response: T) => {
+          observe('grpc.client.completed', {
+            correlation_id: id,
+            grpc_method: method,
+            grpc_code: error ? error.code : grpc.status.OK,
+          }, error ? 'warn' : 'info');
+          if (error) reject(error);
+          else resolve(response);
+        },
       );
     });
   }

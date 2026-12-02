@@ -7,6 +7,8 @@ import { AllExceptionsFilter } from './common/filters/http-exception.filter';
 import { RedisIoAdapter } from './realtime/redis-io.adapter';
 import { hostname } from 'node:os';
 import type { Request, Response, NextFunction } from 'express';
+import { HttpObservability } from './common/observability/http-observability';
+import { observe, observabilityLogger } from './common/observability/observability';
 
 /**
  * Origins the browser front end is served from.
@@ -35,9 +37,12 @@ function corsOptions(logger: Logger) {
 }
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  const loggerOptions = observabilityLogger('api');
+  const app = await NestFactory.create(AppModule, { logger: loggerOptions });
   app.enableShutdownHooks();
   const logger = new Logger('Bootstrap');
+  const observability = loggerOptions ? new HttpObservability() : undefined;
+  if (observability) app.use(observability.middleware);
   const proxyHops = Number(process.env.TRUST_PROXY_HOPS ?? 0);
   if (!Number.isInteger(proxyHops) || proxyHops < 0 || proxyHops > 5) {
     throw new Error('TRUST_PROXY_HOPS must be an integer between 0 and 5');
@@ -61,7 +66,10 @@ async function bootstrap() {
 
   // Without this the browser blocks every call from the front end, and the
   // WebSocket handshake fails too.
-  app.enableCors(corsOptions(logger));
+  const cors = corsOptions(logger);
+  app.enableCors(
+    observability ? { ...cors, exposedHeaders: ['X-Correlation-Id'] } : cors,
+  );
 
   app.useGlobalPipes(
     new ValidationPipe({
@@ -108,5 +116,10 @@ async function bootstrap() {
   );
 
   await app.listen(process.env.PORT ?? 3000, '0.0.0.0');
+  await observability?.listen();
 }
-void bootstrap();
+void bootstrap().catch((error: unknown) => {
+  if (process.env.OBSERVABILITY_ENABLED !== 'true') throw error;
+  observe('api.startup.failed', {}, 'error');
+  process.exit(1);
+});

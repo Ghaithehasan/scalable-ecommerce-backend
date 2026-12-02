@@ -4,6 +4,7 @@ import { Logger, Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 
+import { observe, observabilityLogger } from './common/observability/observability';
 import { OrderEmailConsumer } from './jobs/order-email.consumer';
 import { MailModule } from './mail/mail.module';
 import { RabbitMQModule } from './messaging/rabbitmq.module';
@@ -39,7 +40,7 @@ async function bootstrap(): Promise<void> {
 
   // createApplicationContext, not create(): there is nothing to listen on.
   const app = await NestFactory.createApplicationContext(WorkerModule, {
-    logger: ['error', 'warn', 'log'],
+    logger: observabilityLogger('worker') ?? ['error', 'warn', 'log'],
   });
 
   // Without this, SIGTERM would kill the process outright and a message being
@@ -52,7 +53,10 @@ async function bootstrap(): Promise<void> {
 }
 
 void bootstrap().catch((error: unknown) => {
-  // eslint-disable-next-line no-console
-  console.error('Worker failed to start:', error);
+  if (process.env.OBSERVABILITY_ENABLED === 'true') {
+    observe('worker.startup.failed', {}, 'error');
+  } else {
+    console.error('Worker failed to start:', error);
+  }
   process.exit(1);
 });
