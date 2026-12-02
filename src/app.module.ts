@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
+import { EventEmitterModule } from '@nestjs/event-emitter';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
 import { UsersModule } from './users/users.module';
@@ -7,8 +8,14 @@ import { AuthModule } from './auth/auth.module';
 import { ProductsModule } from './products/products.module';
 import { OrdersModule } from './orders/orders.module';
 import { ReadReplicaModule } from './common/database/read-replica.module';
+import { JobsModule } from './jobs/jobs.module';
+import { MailModule } from './mail/mail.module';
+import { RabbitMQModule } from './messaging/rabbitmq.module';
+import { RealtimeModule } from './realtime/realtime.module';
+import { HealthController } from './common/health.controller';
 
 @Module({
+  controllers: [HealthController],
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
@@ -51,6 +58,12 @@ import { ReadReplicaModule } from './common/database/read-replica.module';
     AuthModule,
     ProductsModule,
     OrdersModule,
+    // Requirement 4: background jobs and live updates.
+    EventEmitterModule.forRoot(),
+    RabbitMQModule,
+    MailModule,
+    JobsModule,
+    RealtimeModule,
   ],
 })
 export class AppModule {}

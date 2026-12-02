@@ -100,7 +100,7 @@ async function main() {
     if (build) run(docker, [...overlay, 'build', 'main-migrate'], env);
     run(
       docker,
-      [...base, 'up', '-d', '--wait', 'redis', 'postgres-replica', 'inventory'],
+      [...base, 'up', '-d', '--wait', 'redis', 'postgres-replica', 'inventory', 'rabbitmq', 'mailpit', 'worker'],
       env,
     );
     active = true;

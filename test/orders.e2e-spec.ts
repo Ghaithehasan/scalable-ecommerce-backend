@@ -1,3 +1,4 @@
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import request from 'supertest';
 
@@ -76,6 +77,7 @@ describe('Orders HTTP API (mocked repositories)', () => {
   let harness: Harness;
   let orderRepository: Record<string, jest.Mock>;
   let orders: OrderEntity[];
+  let transactionQuery: jest.Mock;
 
   // Order 1 belongs to CUSTOMER (id 10), order 2 to OTHER_CUSTOMER (id 11).
   beforeEach(async () => {
@@ -96,21 +98,20 @@ describe('Orders HTTP API (mocked repositories)', () => {
       );
 
     orderRepository = {
-      find: jest
-        .fn()
-        .mockImplementation(async (args: FindArgs) => {
-          const skip = args.skip ?? 0;
-          return matchingOrders(args.where)
-            .sort(
-              (a, b) =>
-                b.createdAt.getTime() - a.createdAt.getTime() || b.id - a.id,
-            )
-            .slice(skip, args.take === undefined ? undefined : skip + args.take);
-        }),
+      find: jest.fn().mockImplementation(async (args: FindArgs) => {
+        const skip = args.skip ?? 0;
+        return matchingOrders(args.where)
+          .sort(
+            (a, b) =>
+              b.createdAt.getTime() - a.createdAt.getTime() || b.id - a.id,
+          )
+          .slice(skip, args.take === undefined ? undefined : skip + args.take);
+      }),
       count: jest
         .fn()
-        .mockImplementation(async (args: Pick<FindArgs, 'where'>) =>
-          matchingOrders(args.where).length,
+        .mockImplementation(
+          async (args: Pick<FindArgs, 'where'>) =>
+            matchingOrders(args.where).length,
         ),
       findOne: jest
         .fn()
@@ -164,16 +165,16 @@ describe('Orders HTTP API (mocked repositories)', () => {
         ),
     };
 
+    transactionQuery = jest.fn().mockImplementation(async (sql: string) =>
+      sql.includes('SELECT * FROM inventory_order_operations') ? [{ status: 'PENDING' }] : [[], 1],
+    );
     const dataSource = {
       transaction: jest
         .fn()
         .mockImplementation(
           async (runInTransaction: (manager: unknown) => Promise<unknown>) =>
             runInTransaction({
-              query: async (sql: string) =>
-                sql.includes('SELECT * FROM inventory_order_operations')
-                  ? [{ status: 'PENDING' }]
-                  : [[], 1],
+              query: transactionQuery,
               getRepository: (entity: unknown) =>
                 entity === OrderItemEntity
                   ? orderItemRepository
@@ -196,6 +197,9 @@ describe('Orders HTTP API (mocked repositories)', () => {
       controllers: [OrdersController],
       providers: [
         OrdersService,
+        // A real emitter with no subscribers: the order flow announces its
+        // domain events exactly as in production, and nothing listens here.
+        { provide: EventEmitter2, useValue: new EventEmitter2() },
         { provide: getRepositoryToken(OrderEntity), useValue: orderRepository },
         { provide: getDataSourceToken(), useValue: dataSource },
         { provide: ProductsService, useValue: productsService },
@@ -249,6 +253,7 @@ describe('Orders HTTP API (mocked repositories)', () => {
 
   describe('placing an order', () => {
     it('prices the lines from the catalogue and totals them', async () => {
+      const emit = jest.spyOn(harness.app.get(EventEmitter2), 'emit');
       const response = await request(harness.app.getHttpServer())
         .post('/orders')
         .send({
@@ -267,12 +272,52 @@ describe('Orders HTTP API (mocked repositories)', () => {
       });
       expect(response.body.orderNumber).toMatch(/^ORD-\d{8}-[A-Z2-9]{6}$/);
       expect(response.body.items).toHaveLength(2);
+      const outboxInserts = transactionQuery.mock.calls.filter(
+        ([sql]) => (sql as string).startsWith('INSERT INTO order_email_outbox'),
+      );
+      expect(outboxInserts).toHaveLength(1);
+      const [, [orderId, payload]] = outboxInserts[0];
+      expect(orderId).toBe(response.body.id);
+      expect(JSON.parse(payload)).toMatchObject({
+        orderId,
+        customerEmail: CUSTOMER.email,
+        items: [{ productId: 1, productName: 'Product 1' }, { productId: 2, productName: 'Product 2' }],
+      });
       expect(response.body.items[0]).toMatchObject({
         productId: 1,
         quantity: 2,
         unitPrice: 125,
         lineTotal: 250,
       });
+      expect(emit).toHaveBeenCalledWith(
+        'order.created',
+        expect.objectContaining({
+          orderId: response.body.id,
+          userId: CUSTOMER.id,
+          customerEmail: CUSTOMER.email,
+          totalAmount: 309.97,
+        }),
+      );
+      expect(orderRepository.save.mock.invocationCallOrder[0]).toBeLessThan(
+        emit.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('does not announce an order rejected by Inventory', async () => {
+      const emit = jest.spyOn(harness.app.get(EventEmitter2), 'emit');
+      jest
+        .spyOn(harness.app.get(InventoryClient), 'reserveStock')
+        .mockRejectedValueOnce({
+          code: 9,
+          details: 'Insufficient stock for product 1',
+        });
+      await request(harness.app.getHttpServer())
+        .post('/orders')
+        .send({ items: [{ productId: 1, quantity: 1 }] })
+        .expect(409);
+      expect(orderRepository.save).not.toHaveBeenCalled();
+      expect(emit).not.toHaveBeenCalled();
+      expect(transactionQuery).not.toHaveBeenCalled();
     });
 
     it('always records the authenticated user as the owner', async () => {

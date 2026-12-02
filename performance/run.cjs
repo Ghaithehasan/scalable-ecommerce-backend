@@ -167,7 +167,7 @@ async function main(argv = process.argv.slice(2)) {
     performanceStarted = true;
     run(
       docker,
-      [...overlay, 'up', '-d', '--wait', '--wait-timeout', '120', 'api'],
+      [...overlay, 'up', '-d', '--wait', '--wait-timeout', '120', 'api', 'worker'],
       env,
     );
     const cachedK6 = spawnSync(

@@ -10,6 +10,7 @@ import { AuthService } from './auth.service';
 import authConfig from './config/auth.config';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { RolesGuard } from './guards/roles.guard';
+import { RateLimitStorage, RateLimitStorageModule } from './rate-limit-storage';
 
 @Module({
   imports: [
@@ -36,8 +37,9 @@ import { RolesGuard } from './guards/roles.guard';
       }),
     }),
     ThrottlerModule.forRootAsync({
-      inject: [ConfigService],
-      useFactory: (configService: ConfigService) => {
+      imports: [RateLimitStorageModule],
+      inject: [ConfigService, RateLimitStorage],
+      useFactory: (configService: ConfigService, storage: RateLimitStorage) => {
         const limit = Number(
           configService.get<string>('HTTP_RATE_LIMIT') ?? '60',
         );
@@ -46,7 +48,7 @@ import { RolesGuard } from './guards/roles.guard';
             'HTTP_RATE_LIMIT must be an integer between 1 and 1000000',
           );
         }
-        return [{ ttl: 60000, limit }];
+        return { storage, throttlers: [{ ttl: 60000, limit }] };
       },
     }),
   ],
